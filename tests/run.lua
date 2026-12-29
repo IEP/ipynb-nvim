@@ -120,6 +120,19 @@ test("long outputs are truncated until expanded", function()
   lacks("\n300\n")
 end)
 
+test("no swap file is used, even while loading", function()
+  local set_lines, seen = vim.api.nvim_buf_set_lines, {}
+  vim.api.nvim_buf_set_lines = function(buf, ...)
+    seen[#seen + 1] = vim.bo[buf].swapfile
+    return set_lines(buf, ...)
+  end
+  vim.o.swapfile = true -- off by default in `nvim -l`
+  vim.cmd.edit(write("swap.ipynb", original))
+  vim.api.nvim_buf_set_lines = set_lines
+  eq({ false }, seen)
+  vim.cmd.edit(sample)
+end)
+
 test("cell motions", function()
   vim.cmd("normal! gg")
   local seen = {}
@@ -186,6 +199,16 @@ test("tables are aligned with their markup intact", function()
   assert(render(source, 10):find(source, 1, true), "too wide")
 end)
 
+test("huge table cells do not blow up", function()
+  local rows = { "a|b", "-|-", ("x"):rep(1e6) .. "|b" }
+  for _ = 1, 20000 do
+    rows[#rows + 1] = "1|2"
+  end
+  local nb = { cells = { { cell_type = "markdown", source = table.concat(rows, "\n") } } }
+  local doc = require("ipynb.render").render(nb, { max_output_lines = 9 })
+  assert(vim.tbl_contains(doc.lines, "1|2"))
+end)
+
 test("unsafe image data is rejected", function()
   local image = require("ipynb.image")
   local function svg(body)
@@ -198,6 +221,12 @@ test("unsafe image data is rejected", function()
   eq(nil, svg('<image href="https://example.com/a.png"/>'))
   eq(nil, svg('<rect fill="url(https://example.com/#a)"/>'))
   eq(nil, svg("<style>@import 'x.css';</style>"))
+  -- attempts to hide a reference from the checks
+  eq(nil, svg([[<image title="href='#a" href="https://example.com/a.png"/>]]))
+  eq(nil, svg("<image href=https://example.com/a.png />"))
+  eq(nil, svg('<rect style="fill:u&#114;l(https://example.com/a)"/>'))
+  eq(nil, svg([[<rect style="fill:u\\r l(https://example.com/a)"/>]]))
+  eq(nil, svg('<g xml:base="https://example.com/"><use href="#a"/></g>'))
   assert(svg('<use xlink:href="#a"/><rect fill="url(#g)"/><image href="data:image/png;base64,AA"/>'))
   -- the preamble matplotlib writes
   assert(image.save("image/svg+xml", [[<?xml version="1.0" encoding="utf-8" standalone="no"?>
@@ -206,14 +235,30 @@ test("unsafe image data is rejected", function()
 <svg xmlns="http://www.w3.org/2000/svg"><!-- $\\mathdefault{0}$ --></svg>]]))
 end)
 
+test("local images are checked before use", function()
+  vim.cmd.edit(sample)
+  local image = require("ipynb.image")
+  local blocked = image.dir() .. "/blocked"
+  local png = read(image.dir() .. "/" .. assert(table.concat(lines(), "\n"):match("%x+%.png")))
+  local good = image.guard(write("good.png", png))
+  assert(good ~= blocked and read(good) == png)
+  eq(good, image.guard(good))
+  eq(blocked, image.guard(write("fake.png", "push graphic-context")))
+  eq(blocked, image.guard(write("evil.svg", '<svg ><image href="https://example.com/a"/></svg>')))
+  eq(blocked, image.guard(write("a.mvg", "x")))
+  eq(blocked, image.guard(dir))
+end)
+
 test("remote images need an opt-in", function()
   local image = require("ipynb.image")
-  _G.Snacks = { image = { config = {}, terminal = { envs = function() return {} end } } }
+  _G.Snacks = { image = { config = {}, placement = {}, doc = {}, terminal = { envs = function() return {} end } } }
   image.setup_snacks()
   local resolve = Snacks.image.config.resolve
   local blocked = image.dir() .. "/blocked"
   eq(blocked, resolve("/a.ipynb", "https://example.com/a.png"))
   eq(blocked, resolve("/a.ipynb", "file:///etc/passwd"))
+  eq(blocked, resolve("/a.ipynb", "//host/share/a.png"))
+  eq(blocked, resolve("/a.ipynb", "\\\\host\\share\\a.png"))
   eq(nil, resolve("/a.ipynb", "img/local.png"))
   eq(nil, resolve("/a.md", "https://example.com/a.png"))
   require("ipynb").setup({ remote_images = true })

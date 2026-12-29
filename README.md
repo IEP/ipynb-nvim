@@ -65,7 +65,8 @@ To see the raw JSON: `nvim --cmd 'let g:loaded_ipynb = 1' file.ipynb`.
 
 - Interactive outputs (Plotly, widgets) are not drawn. HTML-only outputs are reduced to text.
 - Remote images in markdown cells are not downloaded unless `remote_images = true`.
-- Images whose content does not match their type, and SVGs that reference external files, are not drawn.
+- PNG, JPEG, GIF, WebP and SVG images are drawn, after checking that the content matches the type and that
+  SVGs reference nothing external. Mermaid diagrams also need `remote_images = true`.
 - Extracted images are cached in `stdpath("cache")/ipynb`; it is safe to delete.
 - Notebooks older than nbformat 4 must be converted with `jupyter nbconvert --to notebook`.
 

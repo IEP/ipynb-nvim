@@ -43,6 +43,9 @@ end
 ---@param buf integer
 ---@param doc ipynb.Doc
 local function draw(buf, doc)
+  -- Before the first change, or a second Neovim showing this notebook would run
+  -- into the swap file of the first.
+  vim.bo[buf].swapfile = false
   vim.bo[buf].modifiable = true
   vim.bo[buf].undolevels = -1
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, doc.lines)
@@ -63,7 +66,6 @@ local function draw(buf, doc)
     end
   end
   vim.b[buf].ipynb_cells = doc.cells
-  vim.bo[buf].swapfile = false
   vim.bo[buf].buftype = "nowrite" -- `:w` must never replace the notebook with this view
   vim.bo[buf].modifiable = false
   vim.bo[buf].modified = false

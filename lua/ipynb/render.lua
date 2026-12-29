@@ -138,9 +138,9 @@ end
 
 ---@param rows string[][] the second row is the delimiter row
 ---@param indent string
----@return string[] lines
----@return integer width
-local function align_table(rows, indent)
+---@param max_width integer
+---@return string[]? lines nil when they would be wider than `max_width`
+local function align_table(rows, indent, max_width)
   local widths, aligns = {}, {}
   for c, cell in ipairs(rows[2]) do
     aligns[c] = (cell:sub(1, 1) == ":" and "l" or "") .. (cell:sub(-1) == ":" and "r" or "")
@@ -149,6 +149,13 @@ local function align_table(rows, indent)
     for c, cell in ipairs(row) do
       widths[c] = math.max(widths[c] or 3, r == 2 and 3 or vim.api.nvim_strwidth(cell))
     end
+  end
+  local total = #indent + 1
+  for _, width in ipairs(widths) do
+    total = total + width + 3
+  end
+  if total > max_width then
+    return -- before building rows padded to the longest cell
   end
   local lines = {}
   for r, row in ipairs(rows) do
@@ -167,7 +174,7 @@ local function align_table(rows, indent)
     end
     lines[r] = indent .. "| " .. table.concat(out, " | ") .. " |"
   end
-  return lines, vim.api.nvim_strwidth(lines[1])
+  return lines
 end
 
 --- Pad table columns so they line up while the markup stays readable. Tables
@@ -193,8 +200,8 @@ local function align_tables(lines, max_width)
         last = last + 1
         rows[#rows + 1] = row
       end
-      local aligned, width = align_table(rows, lines[i]:match("^ *"))
-      vim.list_extend(out, width <= max_width and aligned or vim.list_slice(lines, i, last))
+      local aligned = align_table(rows, lines[i]:match("^ *"), max_width)
+      vim.list_extend(out, aligned or vim.list_slice(lines, i, last))
       i = last + 1
     else
       open = next_fence(open, lines[i])
@@ -270,7 +277,7 @@ function M.render(nb, opts)
     str = str:gsub("data:(image/[%w+.-]+);base64,([%w+/=]+)", function(mime, data)
       return image.save(mime, data) or "invalid-image"
     end)
-    add(close_fence(align_tables(split(str), opts.width or math.huge)))
+    add(close_fence(align_tables(split(str), opts.width or 200)))
   end
 
   local function bundle(data)
