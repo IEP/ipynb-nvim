@@ -123,8 +123,8 @@ end)
 test("cell motions", function()
   vim.cmd("normal! gg")
   local seen = {}
-  for _ = 1, 3 do
-    vim.cmd("normal ]]")
+  for _, keys in ipairs({ "]]", "2]]", "]]" }) do
+    vim.cmd("normal " .. keys)
     seen[#seen + 1] = vim.api.nvim_get_current_line()
   end
   eq({ "# Sample notebook", "```python", "```python" }, seen)
@@ -132,7 +132,7 @@ test("cell motions", function()
   vim.cmd("normal! j")
   vim.cmd("normal [[")
   eq(row, vim.fn.line("."))
-  vim.cmd("normal 2[[")
+  vim.cmd("normal 3[[")
   eq("# Sample notebook", vim.api.nvim_get_current_line())
 end)
 
@@ -160,6 +160,66 @@ test("empty, broken and old notebooks", function()
   vim.cmd.edit(dir .. "/missing.ipynb")
   eq(3, #messages)
   assert(messages[2]:find("nbformat 3"))
+end)
+
+test("tables are aligned with their markup intact", function()
+  vim.cmd.edit(sample)
+  has("| Model        | Accuracy |  Notes   |")
+  local above = vim.fn.search("^| Model", "nw") - 1
+  eq("", vim.fn.getline(above))
+  local ns = vim.api.nvim_get_namespaces().ipynb
+  eq({}, vim.api.nvim_buf_get_extmarks(0, ns, { above - 1, 0 }, { above - 1, -1 }, {})) -- free for the border
+  has("| :----------- | -------: | :------: |")
+  has("| **baseline** |      0.8 | `a \\| b` |")
+  has("| 日本語       |   0.9125 |    ok    |")
+  has("| short        |          |          |")
+  local function render(source, width)
+    local nb = { cells = { { cell_type = "markdown", source = source } } }
+    local doc = require("ipynb.render").render(nb, { max_output_lines = 9, width = width })
+    return table.concat(doc.lines, "\n")
+  end
+  local source = "a|b\n-|-\nlong cell|c"
+  assert(render(source, 40):find("| a         | b   |", 1, true))
+  for _, untouched in ipairs({ "```\n" .. source .. "\n```", "a | b\nplain text", "a | b\n---" }) do
+    assert(render(untouched, 40):find(untouched, 1, true), untouched)
+  end
+  assert(render(source, 10):find(source, 1, true), "too wide")
+end)
+
+test("unsafe image data is rejected", function()
+  local image = require("ipynb.image")
+  local function svg(body)
+    return image.save("image/svg+xml", '<svg xmlns="http://www.w3.org/2000/svg">' .. body .. "</svg>")
+  end
+  eq(nil, image.save("image/png", vim.base64.encode("push graphic-context")))
+  eq(nil, image.save("image/svg+xml", "<!DOCTYPE svg [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><svg>&x;</svg>"))
+  eq(nil, image.save("image/svg+xml", vim.base64.encode("push graphic-context")))
+  eq(nil, svg('<image xlink:href="file:///etc/passwd"/>'))
+  eq(nil, svg('<image href="https://example.com/a.png"/>'))
+  eq(nil, svg('<rect fill="url(https://example.com/#a)"/>'))
+  eq(nil, svg("<style>@import 'x.css';</style>"))
+  assert(svg('<use xlink:href="#a"/><rect fill="url(#g)"/><image href="data:image/png;base64,AA"/>'))
+  -- the preamble matplotlib writes
+  assert(image.save("image/svg+xml", [[<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns="http://www.w3.org/2000/svg"><!-- $\\mathdefault{0}$ --></svg>]]))
+end)
+
+test("remote images need an opt-in", function()
+  local image = require("ipynb.image")
+  _G.Snacks = { image = { config = {}, terminal = { envs = function() return {} end } } }
+  image.setup_snacks()
+  local resolve = Snacks.image.config.resolve
+  local blocked = image.dir() .. "/blocked"
+  eq(blocked, resolve("/a.ipynb", "https://example.com/a.png"))
+  eq(blocked, resolve("/a.ipynb", "file:///etc/passwd"))
+  eq(nil, resolve("/a.ipynb", "img/local.png"))
+  eq(nil, resolve("/a.md", "https://example.com/a.png"))
+  require("ipynb").setup({ remote_images = true })
+  eq(nil, resolve("/a.ipynb", "https://example.com/a.png"))
+  eq(blocked, resolve("/a.ipynb", "http://example.com/a.png"))
+  _G.Snacks = nil
 end)
 
 vim.cmd("cquit " .. (failed > 0 and 1 or 0))

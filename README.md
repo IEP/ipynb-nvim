@@ -3,7 +3,9 @@
 Read Jupyter notebooks in Neovim, with inline images. Read-only: the `.ipynb` file is never modified.
 
 The notebook is shown as markdown, with syntax-highlighted code cells, text outputs, coloured
-tracebacks and plots. Markdown markup always stays visible.
+tracebacks and plots. It is rendered by
+[render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim), like any markdown file;
+`:Ipynb markup` switches to the plain markup, with table columns lined up.
 
 ## Requirements
 
@@ -23,16 +25,26 @@ return {
     lazy = false, -- only registers autocommands, the rest loads on demand
     opts = {
       max_output_lines = 200, -- longer text outputs are cut off
+      remote_images = false, -- set to true to download linked https images
     },
+  },
+  {
+    "MeanderingProgrammer/render-markdown.nvim", -- from the lang.markdown extra
+    optional = true,
+    ft = { "ipynb" },
   },
 }
 ```
+
+Leave out the second entry to always see the markup.
 
 Image size is controlled by snacks:
 
 ```lua
 { "folke/snacks.nvim", opts = { image = { doc = { max_width = 120, max_height = 40 } } } }
 ```
+
+Separator colours are the highlight groups `IpynbCell` and `IpynbOutput`.
 
 ## Usage
 
@@ -43,6 +55,7 @@ Open any `.ipynb` file.
 | `]]` / `[[`       | Next / previous cell (accepts a count)              |
 | `gx`              | Open the image or link on this line externally      |
 | `:Ipynb expand`   | Toggle truncation of long outputs                   |
+| `:Ipynb markup`   | Toggle between rendered markdown and visible markup |
 | `:Ipynb refresh`  | Re-read the file (automatic when it changes on disk) |
 | `:checkhealth ipynb` | Check parsers, ImageMagick and terminal          |
 
@@ -51,7 +64,8 @@ To see the raw JSON: `nvim --cmd 'let g:loaded_ipynb = 1' file.ipynb`.
 ## Notes
 
 - Interactive outputs (Plotly, widgets) are not drawn. HTML-only outputs are reduced to text.
-- Remote images in markdown cells are downloaded by snacks when they scroll into view.
+- Remote images in markdown cells are not downloaded unless `remote_images = true`.
+- Images whose content does not match their type, and SVGs that reference external files, are not drawn.
 - Extracted images are cached in `stdpath("cache")/ipynb`; it is safe to delete.
 - Notebooks older than nbformat 4 must be converted with `jupyter nbconvert --to notebook`.
 

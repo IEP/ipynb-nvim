@@ -2,7 +2,7 @@ local wo = vim.opt_local
 wo.wrap = true
 wo.linebreak = true
 wo.breakindent = true
-wo.conceallevel = 0 -- always show the markdown markup
+wo.conceallevel = 0 -- raised by render-markdown.nvim when it renders the buffer
 wo.spell = false
 
 pcall(vim.treesitter.start, 0, "markdown")

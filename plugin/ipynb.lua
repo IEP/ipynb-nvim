@@ -6,6 +6,12 @@ vim.g.loaded_ipynb = 1
 vim.filetype.add({ extension = { ipynb = "ipynb" } })
 vim.treesitter.language.register("markdown", "ipynb")
 
+local function highlights()
+  vim.api.nvim_set_hl(0, "IpynbCell", { default = true, link = "Function" })
+  vim.api.nvim_set_hl(0, "IpynbOutput", { default = true, link = "Comment" })
+end
+highlights()
+
 local group = vim.api.nvim_create_augroup("ipynb", { clear = true })
 
 vim.api.nvim_create_autocmd("BufReadCmd", {
@@ -27,7 +33,9 @@ vim.api.nvim_create_autocmd({ "BufEnter", "FocusGained" }, {
   end,
 })
 
-local actions = { "refresh", "expand" }
+vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = highlights })
+
+local actions = { "refresh", "expand", "markup" }
 vim.api.nvim_create_user_command("Ipynb", function(cmd)
   if vim.bo.filetype ~= "ipynb" then
     vim.notify("Not a notebook buffer", vim.log.levels.WARN, { title = "ipynb" })

@@ -54,6 +54,10 @@ def stream(name, text):
 
 cells = [
     md(["# Sample notebook\n", "\n", "Some **bold** prose and a [link](https://jupyter.org)."]),
+    md(
+        "| Model | Accuracy | Notes |\n|:--|--:|:-:|\n"
+        "| **baseline** | 0.8 | `a \\| b` |\n| 日本語 | 0.9125 | ok |\n| short |"
+    ),
     code(
         1,
         ["import pandas as pd\n", "\n", 'df = pd.DataFrame({"a": [1, 2]})\n', "df"],

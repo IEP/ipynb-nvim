@@ -17,6 +17,51 @@ local EXT = {
 --- not recognise by name.
 local EXTRA_TERMINALS = { "rex" }
 
+--- Set by `setup()`. Off by default: opening a notebook should not contact
+--- servers picked by whoever wrote it.
+M.remote_images = false
+
+local MAGIC = {
+  png = "^\137PNG\r\n\26\n",
+  jpg = "^\255\216\255",
+  gif = "^GIF8[79]a",
+  webp = "^RIFF....WEBP",
+}
+
+--- Reduce an SVG to a self-contained document, or reject it. Converters may
+--- otherwise follow references to local files and servers.
+---@param svg string
+---@return string?
+local function clean_svg(svg)
+  -- matplotlib writes a plain DOCTYPE, so drop that rather than reject it.
+  svg = svg:gsub("^\239\187\191", ""):gsub("<%?.-%?>", ""):gsub("<!%-%-.-%-%->", "")
+  svg = vim.trim((svg:gsub("<![dD][oO][cC][tT][yY][pP][eE][^>%[]*>", "", 1)))
+  if not svg:find("^<[%w:]*svg[%s>]") or svg:find("%z") or svg:find("<?", 1, true) then
+    return
+  end
+  for pos in svg:gmatch("()<!") do
+    if svg:sub(pos, pos + 8) ~= "<![CDATA[" then
+      return -- entities, or markup hidden from the stripping above
+    end
+  end
+  local lower = svg:lower()
+  for _, value in lower:gmatch("href%s*=%s*([\"'])%s*(.-)%1") do
+    if not (value:find("^#") or value:find("^data:image/png[;,]") or value:find("^data:image/jpe?g[;,]")) then
+      return
+    end
+  end
+  for char in lower:gmatch("url%s*%(%s*[\"']?%s*(.)") do
+    if char ~= "#" then
+      return
+    end
+  end
+  -- The last pattern is a CSS escape, which could spell out url().
+  if lower:find("@import", 1, true) or lower:find("\\%x") then
+    return
+  end
+  return svg
+end
+
 function M.dir()
   return vim.fs.joinpath(vim.fn.stdpath("cache") --[[@as string]], "ipynb")
 end
@@ -37,6 +82,15 @@ function M.save(mime, data)
       return
     end
     data = decoded
+  end
+  if ext == "svg" then
+    local svg = clean_svg(data)
+    if not svg then
+      return
+    end
+    data = svg
+  elseif not data:find(MAGIC[ext]) then
+    return -- never hand a converter something other than what it claims to be
   end
   local name = vim.fn.sha256(data):sub(1, 12) .. "." .. ext
   local path = vim.fs.joinpath(M.dir(), name)
@@ -72,7 +126,15 @@ function M.setup_snacks()
   registered = true
   local resolve = Snacks.image.config.resolve
   Snacks.image.config.resolve = function(file, src)
-    return file:find("%.ipynb$") and M.find(src) or resolve and resolve(file, src) or nil
+    if file:find("%.ipynb$") then
+      local path = M.find(src)
+      if path then
+        return path
+      elseif src:find("^%s*%a[%w+.-]*:") and not (M.remote_images and src:find("^https://")) then
+        return vim.fs.joinpath(M.dir(), "blocked") -- does not exist, so nothing is loaded
+      end
+    end
+    return resolve and resolve(file, src) or nil
   end
   local terminal = Snacks.image.terminal
   for _, name in ipairs(EXTRA_TERMINALS) do

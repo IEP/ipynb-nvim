@@ -4,6 +4,8 @@ local M = {}
 local config = {
   -- Longer text outputs are cut off until `:Ipynb expand`.
   max_output_lines = 200,
+  -- Download https images linked in markdown cells.
+  remote_images = false,
 }
 
 local ns = vim.api.nvim_create_namespace("ipynb")
@@ -11,6 +13,7 @@ local ns = vim.api.nvim_create_namespace("ipynb")
 ---@param opts? ipynb.Config
 function M.setup(opts)
   config = vim.tbl_extend("force", config, opts or {})
+  require("ipynb.image").remote_images = config.remote_images
 end
 
 local function notify(msg, level)
@@ -47,7 +50,8 @@ local function draw(buf, doc)
   for _, mark in ipairs(doc.marks) do
     if mark.label then
       vim.api.nvim_buf_set_extmark(buf, ns, mark.row, 0, {
-        virt_text = { { mark.label .. " ", mark.hl }, { ("─"):rep(300), "WinSeparator" } },
+        virt_text = mark.cell and { { "━━ " .. mark.label .. " " .. ("━"):rep(300), mark.hl } }
+          or { { "┄┄ " .. mark.label .. " " .. ("┄"):rep(300), mark.hl } },
         virt_text_pos = "overlay",
       })
     else
@@ -83,7 +87,9 @@ function M.open(buf)
 
   if nb then
     local max = vim.b[buf].ipynb_expand and math.huge or config.max_output_lines
-    draw(buf, require("ipynb.render").render(nb, { max_output_lines = max }))
+    local win = vim.fn.getwininfo(vim.fn.bufwinid(buf))[1]
+    local width = win and win.width - win.textoff or nil
+    draw(buf, require("ipynb.render").render(nb, { max_output_lines = max, width = width }))
   else
     notify(("%s: %s"):format(vim.fn.fnamemodify(path, ":~:."), err or "cannot read file"))
     draw(buf, { lines = vim.split(content or "", "\r?\n"), marks = {}, cells = {} })
@@ -111,6 +117,20 @@ end
 function M.expand()
   vim.b.ipynb_expand = not vim.b.ipynb_expand
   M.refresh()
+end
+
+--- Toggle between rendered markdown and its visible markup.
+function M.markup()
+  local ok, render_markdown = pcall(require, "render-markdown")
+  if not ok then
+    return notify("render-markdown.nvim is not installed, markup is always visible", vim.log.levels.WARN)
+  end
+  local show = not vim.b.ipynb_markup
+  vim.b.ipynb_markup = show
+  render_markdown.set_buf(not show)
+  vim.schedule(function()
+    vim.wo.conceallevel = show and 0 or 3
+  end)
 end
 
 --- Refresh when the file was changed by someone else, such as Jupyter.

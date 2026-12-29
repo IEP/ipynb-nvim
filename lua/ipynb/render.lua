@@ -9,7 +9,8 @@ local M = {}
 ---@field col integer
 ---@field end_col? integer
 ---@field hl? string
----@field label? string cell header drawn over an empty line
+---@field label? string header drawn over an empty line
+---@field cell? boolean the header starts a cell, rather than an output
 
 ---@class ipynb.Doc
 ---@field lines string[]
@@ -80,23 +81,30 @@ local function html_to_text(html)
   return table.concat(lines, "\n")
 end
 
+--- Track fenced code blocks line by line.
+---@param open? string fence that is open before `line`
+---@param line string
+---@return string? open fence that is open after `line`
+local function next_fence(open, line)
+  local fence, rest = line:match("^ ? ? ?(```+)(.*)$")
+  if not fence then
+    fence, rest = line:match("^ ? ? ?(~~~+)(.*)$")
+  end
+  if not fence then
+    return open
+  elseif not open then
+    return (fence:sub(1, 1) == "~" or not rest:find("`", 1, true)) and fence or nil
+  elseif fence:sub(1, 1) == open:sub(1, 1) and #fence >= #open and not rest:find("%S") then
+    return nil
+  end
+  return open
+end
+
 --- An unterminated fence would swallow every following cell.
 local function close_fence(lines)
   local open
   for _, line in ipairs(lines) do
-    local fence, rest = line:match("^ ? ? ?(```+)(.*)$")
-    if not fence then
-      fence, rest = line:match("^ ? ? ?(~~~+)(.*)$")
-    end
-    if fence then
-      if not open then
-        if fence:sub(1, 1) == "~" or not rest:find("`", 1, true) then
-          open = fence
-        end
-      elseif fence:sub(1, 1) == open:sub(1, 1) and #fence >= #open and not rest:find("%S") then
-        open = nil
-      end
-    end
+    open = next_fence(open, line)
   end
   if open then
     lines[#lines + 1] = open
@@ -104,8 +112,101 @@ local function close_fence(lines)
   return lines
 end
 
+--- Split a table row on its unescaped pipes.
+---@return string[]? cells nil when the line cannot be a table row
+local function table_cells(line)
+  if not line:find("|", 1, true) or line:find("^    ") or line:find("^ *\t") then
+    return
+  end
+  line = vim.trim(line):gsub("^|", "")
+  local cells, start, pos = {}, 1, 1
+  while pos <= #line do
+    local char = line:sub(pos, pos)
+    if char == "\\" then
+      pos = pos + 1
+    elseif char == "|" then
+      cells[#cells + 1] = vim.trim(line:sub(start, pos - 1))
+      start = pos + 1
+    end
+    pos = pos + 1
+  end
+  if line:sub(start):find("%S") then
+    cells[#cells + 1] = vim.trim(line:sub(start))
+  end
+  return cells
+end
+
+---@param rows string[][] the second row is the delimiter row
+---@param indent string
+---@return string[] lines
+---@return integer width
+local function align_table(rows, indent)
+  local widths, aligns = {}, {}
+  for c, cell in ipairs(rows[2]) do
+    aligns[c] = (cell:sub(1, 1) == ":" and "l" or "") .. (cell:sub(-1) == ":" and "r" or "")
+  end
+  for r, row in ipairs(rows) do
+    for c, cell in ipairs(row) do
+      widths[c] = math.max(widths[c] or 3, r == 2 and 3 or vim.api.nvim_strwidth(cell))
+    end
+  end
+  local lines = {}
+  for r, row in ipairs(rows) do
+    local out = {}
+    for c, width in ipairs(widths) do
+      local align = aligns[c] or ""
+      if r == 2 and row[c] then
+        local left, right = align:find("l") and ":" or "", align:find("r") and ":" or ""
+        out[c] = left .. ("-"):rep(width - #left - #right) .. right
+      elseif row[c] or c <= #rows[2] then
+        local cell = row[c] or ""
+        local pad = width - vim.api.nvim_strwidth(cell)
+        local before = align == "r" and pad or align == "lr" and math.floor(pad / 2) or 0
+        out[c] = (" "):rep(before) .. cell .. (" "):rep(pad - before)
+      end
+    end
+    lines[r] = indent .. "| " .. table.concat(out, " | ") .. " |"
+  end
+  return lines, vim.api.nvim_strwidth(lines[1])
+end
+
+--- Pad table columns so they line up while the markup stays readable. Tables
+--- that would not fit in `max_width` are left as written.
+---@param lines string[]
+---@param max_width integer
+local function align_tables(lines, max_width)
+  local out, open, i = {}, nil, 1
+  while i <= #lines do
+    local head = not open and table_cells(lines[i])
+    local rule = head and lines[i + 1] and table_cells(lines[i + 1])
+    local is_table = rule and #rule == #head and #rule > 0
+    for _, cell in ipairs(is_table and rule or {}) do
+      is_table = is_table and cell:find("^:?%-+:?$") ~= nil
+    end
+    if is_table then
+      local rows, last = { head, rule }, i + 1
+      while lines[last + 1] do
+        local row = table_cells(lines[last + 1])
+        if not row then
+          break
+        end
+        last = last + 1
+        rows[#rows + 1] = row
+      end
+      local aligned, width = align_table(rows, lines[i]:match("^ *"))
+      vim.list_extend(out, width <= max_width and aligned or vim.list_slice(lines, i, last))
+      i = last + 1
+    else
+      open = next_fence(open, lines[i])
+      out[#out + 1] = lines[i]
+      i = i + 1
+    end
+  end
+  return out
+end
+
 ---@param nb table
----@param opts {max_output_lines: integer}
+---@param opts {max_output_lines: integer, width?: integer} `width` is the space available for tables
 ---@return ipynb.Doc
 function M.render(nb, opts)
   local doc = { lines = {}, marks = {}, cells = {} } ---@type ipynb.Doc
@@ -117,8 +218,8 @@ function M.render(nb, opts)
     vim.list_extend(doc.lines, lines)
   end
 
-  local function header(label, hl)
-    doc.marks[#doc.marks + 1] = { row = #doc.lines, col = 0, label = label, hl = hl }
+  local function header(label, hl, cell)
+    doc.marks[#doc.marks + 1] = { row = #doc.lines, col = 0, label = label, hl = hl, cell = cell }
     add({ "" })
   end
 
@@ -167,9 +268,9 @@ function M.render(nb, opts)
       end
     end
     str = str:gsub("data:(image/[%w+.-]+);base64,([%w+/=]+)", function(mime, data)
-      return image.save(mime, data)
+      return image.save(mime, data) or "invalid-image"
     end)
-    add(close_fence(split(str)))
+    add(close_fence(align_tables(split(str), opts.width or math.huge)))
   end
 
   local function bundle(data)
@@ -217,7 +318,7 @@ function M.render(nb, opts)
     end
     for _, out in ipairs(merged) do
       if out.output_type == "stream" then
-        header(out.name or "stdout", out.name == "stderr" and "DiagnosticWarn" or "Comment")
+        header(out.name or "stdout", out.name == "stderr" and "DiagnosticWarn" or "IpynbOutput")
         output_text(out.text)
       elseif out.output_type == "error" then
         header(("Error: %s"):format(out.ename or "?"), "DiagnosticError")
@@ -225,7 +326,7 @@ function M.render(nb, opts)
         output_text(traceback ~= "" and traceback or ("%s: %s"):format(out.ename or "?", out.evalue or ""))
       else
         local count = out.execution_count
-        header(count and ("Out[%d]"):format(count) or "Output", "Special")
+        header(count and ("Out[%d]"):format(count) or "Output", "IpynbOutput")
         bundle(out.data or {})
       end
     end
@@ -235,16 +336,20 @@ function M.render(nb, opts)
     doc.cells[#doc.cells + 1] = #doc.lines + 1
     local source = text(cell.source)
     if cell.cell_type == "code" then
-      header(("In [%s]"):format(cell.execution_count or " "), "Function")
+      header(("In [%s]"):format(cell.execution_count or " "), "IpynbCell", true)
       local magic = source:match("^%s*%%%%(%w+)")
       fenced(split(source), MAGIC[magic] or language)
       outputs(cell)
       add({ "" })
     elseif cell.cell_type == "markdown" then
-      add({ "" })
+      header("Markdown", "IpynbCell", true)
+      if table_cells(source:match("^[^\n]*")) then
+        add({ "" }) -- render-markdown draws the table border on the line above
+      end
       markdown(source, cell.attachments)
+      add({ "" })
     else
-      header("Raw", "Comment")
+      header("Raw", "IpynbCell", true)
       fenced(split(source))
       add({ "" })
     end
