@@ -227,6 +227,9 @@ test("unsafe image data is rejected", function()
   eq(nil, svg('<rect style="fill:u&#114;l(https://example.com/a)"/>'))
   eq(nil, svg([[<rect style="fill:u\\r l(https://example.com/a)"/>]]))
   eq(nil, svg('<g xml:base="https://example.com/"><use href="#a"/></g>'))
+  eq(nil, svg("<style>rect{fill:u<![CDATA[rl(https://example.com/a)]]>}</style>"))
+  eq(nil, svg("<style>@im<![CDATA[port 'https://example.com/a';]]></style>"))
+  assert(svg("<style><![CDATA[*{fill:url(#g)}]]></style>"))
   assert(svg('<use xlink:href="#a"/><rect fill="url(#g)"/><image href="data:image/png;base64,AA"/>'))
   -- the preamble matplotlib writes
   assert(image.save("image/svg+xml", [[<?xml version="1.0" encoding="utf-8" standalone="no"?>
@@ -251,19 +254,38 @@ end)
 
 test("remote images need an opt-in", function()
   local image = require("ipynb.image")
-  _G.Snacks = { image = { config = {}, placement = {}, doc = {}, terminal = { envs = function() return {} end } } }
-  image.setup_snacks()
-  local resolve = Snacks.image.config.resolve
+  local config = {}
+  local doc = { attach = function() end }
+  -- like snacks: resolve the source, falling back to the source itself
+  doc._img = function(ctx)
+    return { src = config.resolve(vim.api.nvim_buf_get_name(ctx.buf), ctx.raw) or ctx.raw }
+  end
+  local placement = { clean = function() end }
+  local terminal = { envs = function() return {} end }
+  _G.Snacks = { image = { config = config, placement = placement, doc = doc, terminal = terminal } }
+
+  local function source(buf, raw)
+    return doc._img({ buf = buf, raw = raw, meta = {} }).src
+  end
   local blocked = image.dir() .. "/blocked"
-  eq(blocked, resolve("/a.ipynb", "https://example.com/a.png"))
-  eq(blocked, resolve("/a.ipynb", "file:///etc/passwd"))
-  eq(blocked, resolve("/a.ipynb", "//host/share/a.png"))
-  eq(blocked, resolve("/a.ipynb", "\\\\host\\share\\a.png"))
-  eq(nil, resolve("/a.ipynb", "img/local.png"))
-  eq(nil, resolve("/a.md", "https://example.com/a.png"))
-  require("ipynb").setup({ remote_images = true })
-  eq(nil, resolve("/a.ipynb", "https://example.com/a.png"))
-  eq(blocked, resolve("/a.ipynb", "http://example.com/a.png"))
+  local url = "https://example.com/a.png"
+  local other = vim.api.nvim_create_buf(false, true)
+  for _, name in ipairs({ "a.ipynb", "B.IPYNB" }) do
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_name(buf, dir .. "/" .. name)
+    image.attach(buf)
+    for _, raw in ipairs({ url, "file:///etc/passwd", "//host/a.png", [[\\host\a.png]], "missing.png" }) do
+      eq(blocked, source(buf, raw))
+    end
+    vim.api.nvim_buf_call(buf, function()
+      eq(blocked, source(0, url))
+    end)
+    require("ipynb").setup({ remote_images = true })
+    eq(url, source(buf, url))
+    eq(blocked, source(buf, "http://example.com/a.png"))
+    require("ipynb").setup({ remote_images = false })
+  end
+  eq(url, source(other, url)) -- other buffers are left alone
   _G.Snacks = nil
 end)
 

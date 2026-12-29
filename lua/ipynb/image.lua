@@ -30,6 +30,27 @@ local MAGIC = {
 
 local MAX_BYTES = 50 * 1024 * 1024
 
+--- Whether `text` mentions anything outside of the document.
+local function has_external_reference(text)
+  local lower = text:lower()
+  if lower:find("@import", 1, true) or lower:find("xml:base", 1, true) then
+    return true
+  end
+  -- Look at every occurrence on its own, so that none can hide inside another.
+  for pos in lower:gmatch("href%s*=%s*()") do
+    local value = lower:match("^[\"']%s*([^\"']*)", pos)
+    if not (value and (value:find("^#") or value:find("^data:image/png[;,]") or value:find("^data:image/jpe?g[;,]"))) then
+      return true
+    end
+  end
+  for char in lower:gmatch("url%s*%(%s*[\"']?%s*(.)") do
+    if char ~= "#" then
+      return true
+    end
+  end
+  return false
+end
+
 --- Reduce an SVG to a self-contained document, or reject it. Converters may
 --- otherwise follow references to local files and servers. What is checked here
 --- is exactly what gets saved, and anything ambiguous is rejected.
@@ -51,21 +72,10 @@ local function clean_svg(svg)
   if svg:find("&#", 1, true) or svg:find("\\", 1, true) then
     return
   end
-  local lower = svg:lower()
-  if lower:find("@import", 1, true) or lower:find("xml:base", 1, true) then
+  -- Parsers join CDATA with the text around it, so also check it joined.
+  local joined = svg:gsub("<!%[CDATA%[", ""):gsub("%]%]>", "")
+  if has_external_reference(svg) or has_external_reference(joined) then
     return
-  end
-  -- Look at every occurrence on its own, so that none can hide inside another.
-  for pos in lower:gmatch("href%s*=%s*()") do
-    local value = lower:match("^[\"']%s*([^\"']*)", pos)
-    if not (value and (value:find("^#") or value:find("^data:image/png[;,]") or value:find("^data:image/jpe?g[;,]"))) then
-      return
-    end
-  end
-  for char in lower:gmatch("url%s*%(%s*[\"']?%s*(.)") do
-    if char ~= "#" then
-      return
-    end
   end
   return svg
 end
@@ -196,16 +206,15 @@ function M.guard(src)
   return checked[key]
 end
 
-local function is_notebook(buf)
-  return vim.api.nvim_buf_get_name(buf):find("%.ipynb$") ~= nil
-end
+local guarding = false -- while snacks resolves an image of a notebook
 
 --- Route every image that snacks finds in a notebook through `M.guard()`.
 local function guard_sources()
   local doc = Snacks.image.doc
   local make = doc._img
   doc._img = function(ctx)
-    if not is_notebook(ctx.buf) then
+    local buf = ctx.buf == 0 and vim.api.nvim_get_current_buf() or ctx.buf
+    if not placed[buf] then -- only `M.attach()` decides what is a notebook
       return make(ctx)
     end
     if ctx.src then
@@ -218,7 +227,12 @@ local function guard_sources()
     if ext == "chart.mmd" and not M.remote_images then
       return -- diagrams can load remote images
     end
-    local img = make(ctx)
+    guarding = true
+    local ok, img = pcall(make, ctx)
+    guarding = false
+    if not ok then
+      return
+    end
     if img and img.src and not (ctx.content and (ext == "math.tex" or ext == "chart.mmd")) then
       img.src = M.guard(img.src)
     end
@@ -235,7 +249,7 @@ function M.setup_snacks()
   registered = true
   local resolve = Snacks.image.config.resolve
   Snacks.image.config.resolve = function(file, src)
-    if file:find("%.ipynb$") then
+    if guarding then
       local path = M.find(src)
       if path then
         return path
