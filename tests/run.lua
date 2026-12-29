@@ -229,13 +229,19 @@ test("unsafe image data is rejected", function()
   eq(nil, svg('<g xml:base="https://example.com/"><use href="#a"/></g>'))
   eq(nil, svg("<style>rect{fill:u<![CDATA[rl(https://example.com/a)]]>}</style>"))
   eq(nil, svg("<style>@im<![CDATA[port 'https://example.com/a';]]></style>"))
+  for _, value in ipairs({ "https://example.com/a", "file:/etc/passwd", "msl:a", "@a", "/etc/passwd" }) do
+    eq(nil, svg(('<rect fill="%s"/>'):format(value)))
+    eq(nil, svg(('<rect style="stroke: %s"/>'):format(value)))
+  end
+  assert(svg('<g fill="rgb(10%, 2%, 3%)" style="fill: #1f77b4; stroke: none; stroke-width: 0.8" stroke="url(#a_1)"/>'))
   assert(svg("<style><![CDATA[*{fill:url(#g)}]]></style>"))
   assert(svg('<use xlink:href="#a"/><rect fill="url(#g)"/><image href="data:image/png;base64,AA"/>'))
   -- the preamble matplotlib writes
   assert(image.save("image/svg+xml", [[<?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns="http://www.w3.org/2000/svg"><!-- $\\mathdefault{0}$ --></svg>]]))
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg">
+<metadata><rdf:RDF><dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/></rdf:RDF></metadata><!-- $\\mathdefault{0}$ --></svg>]]))
 end)
 
 test("local images are checked before use", function()
@@ -250,6 +256,34 @@ test("local images are checked before use", function()
   eq(blocked, image.guard(write("evil.svg", '<svg ><image href="https://example.com/a"/></svg>')))
   eq(blocked, image.guard(write("a.mvg", "x")))
   eq(blocked, image.guard(dir))
+end)
+
+test("svg images are drawn by rsvg-convert", function()
+  local image = require("ipynb.image")
+  local blocked = image.dir() .. "/blocked"
+  local function draw(attrs)
+    local svg = "<svg xmlns='http://www.w3.org/2000/svg' " .. attrs .. "><circle r='20'/></svg>"
+    return image.dir() .. "/" .. assert(image.save("image/svg+xml", svg))
+  end
+  local executable = vim.fn.executable
+  vim.fn.executable = function()
+    return 0
+  end
+  eq(blocked, image.guard(draw("width='41' height='41'")))
+  vim.fn.executable = executable
+  if executable("rsvg-convert") == 0 then
+    return print("     (rsvg-convert not installed, skipped)")
+  end
+  local function size(attrs)
+    local png = read(image.guard(draw(attrs)))
+    eq("pHYs", png:sub(38, 41))
+    local w1, w2, h1, h2 = png:byte(19), png:byte(20), png:byte(23), png:byte(24)
+    return { w1 * 256 + w2, h1 * 256 + h2 }
+  end
+  eq({ 100, 80 }, size("width='50' height='40'"))
+  eq({ 2000, 1000 }, size("width='30000' height='15000'"))
+  eq({ 2000, 1000 }, size("width='1000cm' height='500cm'"))
+  eq({ 2000, 1000 }, size("viewBox='0 0 30000 15000'"))
 end)
 
 test("remote images need an opt-in", function()
@@ -285,6 +319,13 @@ test("remote images need an opt-in", function()
     eq(blocked, source(buf, "http://example.com/a.png"))
     require("ipynb").setup({ remote_images = false })
   end
+  -- opened by someone else, so never passed to attach()
+  local foreign = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(foreign, "fugitive:///repo/.git//0/a.ipynb")
+  eq(blocked, source(foreign, url))
+  local unnamed = vim.api.nvim_create_buf(false, true)
+  vim.bo[unnamed].filetype = "ipynb"
+  eq(blocked, source(unnamed, url))
   eq(url, source(other, url)) -- other buffers are left alone
   _G.Snacks = nil
 end)

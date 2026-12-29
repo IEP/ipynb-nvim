@@ -33,6 +33,18 @@ local MAX_BYTES = 50 * 1024 * 1024
 --- Whether `text` mentions anything outside of the document.
 local function has_external_reference(text)
   local lower = text:lower()
+  -- Namespaces are the only place where a URL is expected.
+  if lower:gsub("xmlns[%w:]*%s*=%s*[\"'][^\"']*[\"']", ""):find("%a[%w+.-]*://") then
+    return true
+  end
+  -- Some renderers also accept file names and URLs as a colour.
+  for _, name in ipairs({ "fill", "stroke" }) do
+    for value in lower:gmatch(name .. "%s*[=:]%s*[\"']?([^\"';}<>]*)") do
+      if value:find("[^%w#(),.%s%%_-]") then
+        return true
+      end
+    end
+  end
   if lower:find("@import", 1, true) or lower:find("xml:base", 1, true) then
     return true
   end
@@ -60,6 +72,7 @@ local function clean_svg(svg)
   -- matplotlib writes a plain DOCTYPE, so drop that rather than reject it.
   svg = svg:gsub("^\239\187\191", ""):gsub("<%?.-%?>", ""):gsub("<!%-%-.-%-%->", "")
   svg = vim.trim((svg:gsub("<![dD][oO][cC][tT][yY][pP][eE][^>%[]*>", "", 1)))
+  svg = svg:gsub("<metadata[%s>].-</metadata%s*>", "") -- not drawn, and full of URLs
   if not svg:find("^<[%w:]*svg[%s>]") or svg:find("%z") or svg:find("<?", 1, true) then
     return
   end
@@ -165,6 +178,84 @@ local function prevent_duplicates()
   end
 end
 
+--- Record the resolution of a PNG, which snacks uses to work out its size.
+---@param png string
+---@param dpi integer
+local function set_dpi(png, dpi)
+  local bit = require("bit")
+  local function u32(n)
+    return string.char(
+      bit.band(bit.rshift(n, 24), 255),
+      bit.band(bit.rshift(n, 16), 255),
+      bit.band(bit.rshift(n, 8), 255),
+      bit.band(n, 255)
+    )
+  end
+  local chunk = "pHYs" .. u32(dpi) .. u32(dpi) .. "\0"
+  local crc = -1
+  for i = 1, #chunk do
+    crc = bit.bxor(crc, chunk:byte(i))
+    for _ = 1, 8 do
+      crc = bit.bxor(bit.rshift(crc, 1), bit.band(crc, 1) == 1 and 0xEDB88320 or 0)
+    end
+  end
+  -- Goes after the signature (8 bytes) and the header chunk (25 bytes).
+  return png:sub(1, 33) .. u32(9) .. chunk .. u32(bit.bnot(crc)) .. png:sub(34)
+end
+
+local UNITS = { [""] = 1, px = 1, pt = 4 / 3, pc = 16, ["in"] = 96, cm = 37.8, mm = 3.78 }
+local MAX_SIDE = 2000
+
+--- Whether the declared size is known and reasonable.
+local function is_small(svg)
+  local root = svg:match("^<[^>]*>") or ""
+  local _, _, box_width, box_height = root:match("viewBox%s*=%s*[\"']%s*(%S+)[%s,]+(%S+)[%s,]+([%d.]+)[%s,]+([%d.]+)")
+  local function side(name, fallback)
+    local number, unit = root:match("%s" .. name .. "%s*=%s*[\"']%s*([%d.]+)%s*([%a%%]*)")
+    if number then
+      return (tonumber(number) or math.huge) * (UNITS[unit] or math.huge)
+    end
+    return tonumber(fallback) or math.huge
+  end
+  return side("width", box_width) <= MAX_SIDE and side("height", box_height) <= MAX_SIDE
+end
+
+--- Draw a checked SVG with rsvg-convert. ImageMagick may use its own renderer,
+--- which is far more willing to open files and URLs.
+---@param path string
+---@return string? png
+local function rasterize(path)
+  local out = path .. ".png"
+  if vim.uv.fs_stat(out) then
+    return out
+  end
+  local file = vim.fn.executable("rsvg-convert") == 1 and io.open(path, "rb")
+  if not file then
+    return
+  end
+  local svg = file:read("*a")
+  file:close()
+  local cmd = { "rsvg-convert", "--format", "png" }
+  if is_small(svg) then
+    vim.list_extend(cmd, { "--zoom", "2" }) -- stay sharp on high density screens
+  else
+    local side = tostring(MAX_SIDE)
+    vim.list_extend(cmd, { "--keep-aspect-ratio", "--width", side, "--height", side })
+  end
+  -- Through stdin the SVG has no location, so it cannot refer to files near it.
+  local result = vim.system(cmd, { stdin = svg }):wait(5000)
+  if result.code ~= 0 or not (result.stdout or ""):find(MAGIC.png) then
+    return
+  end
+  file = io.open(out, "wb")
+  if not file then
+    return
+  end
+  file:write(set_dpi(result.stdout, 192))
+  file:close()
+  return out
+end
+
 --- Whether loading `src` would go through a URI scheme or a network share.
 local function is_remote(src)
   return src:find("^%s*%a[%w+.-]+:") ~= nil or src:find("^%s*[/\\][/\\]") ~= nil
@@ -182,12 +273,21 @@ local checked = {} ---@type table<string, string>
 ---@return string
 function M.guard(src)
   local blocked = vim.fs.joinpath(M.dir(), "blocked")
+  local function ready(path)
+    if not path:find("%.svg$") then
+      return path
+    end
+    if not checked[path] then
+      checked[path] = rasterize(path) or blocked
+    end
+    return checked[path]
+  end
   if is_remote(src) then
     return remote_allowed(src) and src or blocked
   end
   local path = vim.fs.normalize(vim.fn.fnamemodify(src, ":p"))
   if vim.fs.dirname(path) == vim.fs.normalize(M.dir()) then
-    return path
+    return ready(path)
   end
   local stat = vim.uv.fs_stat(path)
   if not stat or stat.type ~= "file" or stat.size > MAX_BYTES then
@@ -201,9 +301,17 @@ function M.guard(src)
     if file then
       file:close()
     end
-    checked[key] = name and vim.fs.joinpath(M.dir(), name) or blocked
+    checked[key] = name and ready(vim.fs.joinpath(M.dir(), name)) or blocked
   end
   return checked[key]
+end
+
+--- Any sign of a notebook will do. Other plugins open them as well, for example
+--- as fugitive://...ipynb.
+local function is_notebook(buf)
+  return placed[buf] ~= nil
+    or vim.bo[buf].filetype == "ipynb"
+    or vim.api.nvim_buf_get_name(buf):lower():find("%.ipynb$") ~= nil
 end
 
 local guarding = false -- while snacks resolves an image of a notebook
@@ -214,7 +322,7 @@ local function guard_sources()
   local make = doc._img
   doc._img = function(ctx)
     local buf = ctx.buf == 0 and vim.api.nvim_get_current_buf() or ctx.buf
-    if not placed[buf] then -- only `M.attach()` decides what is a notebook
+    if not is_notebook(buf) then
       return make(ctx)
     end
     if ctx.src then
@@ -243,7 +351,7 @@ end
 local registered = false
 --- Teach snacks about our extra terminals, short image names and safe sources.
 function M.setup_snacks()
-  if registered then
+  if registered or not (_G.Snacks and Snacks.image) then
     return
   end
   registered = true

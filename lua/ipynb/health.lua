@@ -18,6 +18,11 @@ function M.check()
   else
     health.error("ImageMagick missing, images will not render", { "brew install imagemagick" })
   end
+  if vim.fn.executable("rsvg-convert") == 1 then
+    health.ok("rsvg-convert found")
+  else
+    health.warn("rsvg-convert missing, SVG images will not render", { "brew install librsvg" })
+  end
   require("ipynb.image").setup_snacks()
   local env = Snacks.image.terminal.env()
   if env.placeholders then

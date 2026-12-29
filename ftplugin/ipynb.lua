@@ -6,6 +6,8 @@ wo.conceallevel = 0 -- raised by render-markdown.nvim when it renders the buffer
 wo.spell = false
 
 pcall(vim.treesitter.start, 0, "markdown")
+-- Before snacks looks for images, also in buffers that we did not open.
+require("ipynb.image").setup_snacks()
 
 vim.keymap.set("n", "]]", function()
   require("ipynb").jump(vim.v.count1)

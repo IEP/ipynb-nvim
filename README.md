@@ -11,6 +11,7 @@ tracebacks and plots. It is rendered by
 
 - Neovim 0.10+ with the `markdown` and `markdown_inline` treesitter parsers
 - [snacks.nvim](https://github.com/folke/snacks.nvim) (part of LazyVim) and ImageMagick, for images
+- `rsvg-convert` (`brew install librsvg`), for SVG images; they are skipped without it
 - Ghostty, Kitty or Rex. Elsewhere images are shown as links; `gx` opens them.
 
 ## Install (LazyVim)
@@ -66,7 +67,7 @@ To see the raw JSON: `nvim --cmd 'let g:loaded_ipynb = 1' file.ipynb`.
 - Interactive outputs (Plotly, widgets) are not drawn. HTML-only outputs are reduced to text.
 - Remote images in markdown cells are not downloaded unless `remote_images = true`.
 - PNG, JPEG, GIF, WebP and SVG images are drawn, after checking that the content matches the type and that
-  SVGs reference nothing external. Mermaid diagrams also need `remote_images = true`.
+  SVGs reference nothing external. SVGs are drawn by `rsvg-convert`, never by ImageMagick. Mermaid diagrams also need `remote_images = true`.
 - Extracted images are cached in `stdpath("cache")/ipynb`; it is safe to delete.
 - Notebooks older than nbformat 4 must be converted with `jupyter nbconvert --to notebook`.
 
