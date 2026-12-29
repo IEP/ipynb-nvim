@@ -204,21 +204,27 @@ local function set_dpi(png, dpi)
 end
 
 local UNITS = { [""] = 1, px = 1, pt = 4 / 3, pc = 16, ["in"] = 96, cm = 37.8, mm = 3.78 }
-local MAX_SIDE = 2000
+local MAX_SIDE = 4000
 
---- Whether the declared size is known and reasonable.
-local function is_small(svg)
+--- The box to draw an SVG in: twice its declared size, to stay sharp on high
+--- density screens. The declaration is only a hint, the box is what limits the
+--- result, so misreading it costs sharpness and nothing else.
+---@return integer width
+---@return integer height
+local function drawing_box(svg)
   local root = svg:match("^<[^>]*>") or ""
   local _, _, box_width, box_height = root:match("viewBox%s*=%s*[\"']%s*(%S+)[%s,]+(%S+)[%s,]+([%d.]+)[%s,]+([%d.]+)")
   local function side(name, fallback)
     local number, unit = root:match("%s" .. name .. "%s*=%s*[\"']%s*([%d.]+)%s*([%a%%]*)")
-    if number then
-      return (tonumber(number) or math.huge) * (UNITS[unit] or math.huge)
-    end
-    return tonumber(fallback) or math.huge
+    local size = number and UNITS[unit] and tonumber(number) and tonumber(number) * UNITS[unit] or tonumber(fallback)
+    return size and math.max(1, math.min(MAX_SIDE, math.ceil(size * 2))) or MAX_SIDE / 2
   end
-  return side("width", box_width) <= MAX_SIDE and side("height", box_height) <= MAX_SIDE
+  return side("width", box_width), side("height", box_height)
 end
+
+-- Converting blocks the editor, so a notebook only gets this much time for it.
+local BUDGET_MS = 5000
+local budget = BUDGET_MS
 
 --- Draw a checked SVG with rsvg-convert. ImageMagick may use its own renderer,
 --- which is far more willing to open files and URLs.
@@ -235,15 +241,16 @@ local function rasterize(path)
   end
   local svg = file:read("*a")
   file:close()
-  local cmd = { "rsvg-convert", "--format", "png" }
-  if is_small(svg) then
-    vim.list_extend(cmd, { "--zoom", "2" }) -- stay sharp on high density screens
-  else
-    local side = tostring(MAX_SIDE)
-    vim.list_extend(cmd, { "--keep-aspect-ratio", "--width", side, "--height", side })
+  local width, height = drawing_box(svg)
+  local cmd = { "rsvg-convert", "--format", "png", "--keep-aspect-ratio" }
+  vim.list_extend(cmd, { "--width", tostring(width), "--height", tostring(height) })
+  if budget <= 0 then
+    return
   end
+  local start = vim.uv.hrtime()
   -- Through stdin the SVG has no location, so it cannot refer to files near it.
-  local result = vim.system(cmd, { stdin = svg }):wait(5000)
+  local result = vim.system(cmd, { stdin = svg }):wait(math.min(budget, 2000))
+  budget = budget - math.ceil((vim.uv.hrtime() - start) / 1e6)
   if result.code ~= 0 or not (result.stdout or ""):find(MAGIC.png) then
     return
   end
@@ -274,8 +281,13 @@ local checked = {} ---@type table<string, string>
 function M.guard(src)
   local blocked = vim.fs.joinpath(M.dir(), "blocked")
   local function ready(path)
-    if not path:find("%.svg$") then
+    -- Only names that we hand out ourselves. Anything else, like a "#page="
+    -- suffix, could be read differently further on.
+    local ext = vim.fs.basename(path):match("^" .. ("%x"):rep(12) .. "%.([%l.]+)$")
+    if MAGIC[ext] or ext == "svg.png" then
       return path
+    elseif ext ~= "svg" then
+      return blocked
     end
     if not checked[path] then
       checked[path] = rasterize(path) or blocked
@@ -386,6 +398,7 @@ function M.attach(buf)
   M.setup_snacks()
   Snacks.image.placement.clean(buf)
   placed[buf] = {}
+  budget = BUDGET_MS
   vim.api.nvim_create_autocmd("BufWipeout", {
     group = vim.api.nvim_create_augroup("ipynb.image." .. buf, { clear = true }),
     buffer = buf,

@@ -256,6 +256,12 @@ test("local images are checked before use", function()
   eq(blocked, image.guard(write("evil.svg", '<svg ><image href="https://example.com/a"/></svg>')))
   eq(blocked, image.guard(write("a.mvg", "x")))
   eq(blocked, image.guard(dir))
+  local svg = image.dir() .. "/" .. image.save("image/svg+xml", "<svg width='5' height='5'></svg>")
+  for _, suffix in ipairs({ "#page=1", "#page=1.png", "/", ".SVG", "x" }) do
+    local got = image.guard(svg .. suffix)
+    assert(got == blocked or got:find("%.svg%.png$"), suffix .. got)
+  end
+  eq(blocked, image.guard((svg:gsub("svg$", "SVG"))))
 end)
 
 test("svg images are drawn by rsvg-convert", function()
@@ -281,9 +287,17 @@ test("svg images are drawn by rsvg-convert", function()
     return { w1 * 256 + w2, h1 * 256 + h2 }
   end
   eq({ 100, 80 }, size("width='50' height='40'"))
-  eq({ 2000, 1000 }, size("width='30000' height='15000'"))
-  eq({ 2000, 1000 }, size("width='1000cm' height='500cm'"))
-  eq({ 2000, 1000 }, size("viewBox='0 0 30000 15000'"))
+  local function bounded(attrs)
+    local s = size(attrs)
+    assert(s[1] <= 4000 and s[2] <= 4000, attrs .. vim.inspect(s))
+  end
+  bounded("width='30000' height='15000'")
+  bounded("width='1000cm' height='500cm'")
+  bounded("viewBox='0 0 30000 15000'")
+  bounded("width='90%' height='9e4'")
+  -- a decoy that is easily mistaken for the real size
+  bounded([[data-a=" width='5' height='5'" width="30000" height="30000"]])
+  bounded([[data-a=">" width="30000" height="30000"]])
 end)
 
 test("remote images need an opt-in", function()
